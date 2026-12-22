@@ -1,0 +1,90 @@
+CLAUDEDESK - INSTRUCOES DE CONFIGURACAO (para pessoas e para o Claude Code)
+===========================================================================
+
+O ClaudeDesk e um pequeno ecra de secretaria (ESP32) que mostra o estado do
+Claude Code: agentes Working/Done/Idle, uso da janela de 5 h e tarefas.
+Esta neste momento na rede local em:
+
+    http://__CLAUDEDESK_HOST__      (IP: __CLAUDEDESK_IP__)
+
+Para funcionar, este computador tem de correr o "companion": um script Python 3
+(so biblioteca padrao, sem pip) que le os ficheiros locais do Claude Code em
+~/.claude/projects/**/*.jsonl e envia um resumo para o ClaudeDesk por HTTP
+(POST http://__CLAUDEDESK_IP__/api/claude). Nada sai da rede local.
+
+
+INSTRUCOES PARA O CLAUDE CODE
+-----------------------------
+Se es o Claude Code e te pediram "Configura o ClaudeDesk seguindo esta pagina":
+
+1. Ve qual e o sistema operativo e corre UM destes comandos:
+
+   macOS:
+     curl -fsSL http://__CLAUDEDESK_IP__/install-mac.sh | bash
+
+   Linux:
+     curl -fsSL http://__CLAUDEDESK_IP__/install-linux.sh | bash
+
+   Windows (PowerShell):
+     curl.exe -fsSL http://__CLAUDEDESK_IP__/install-win.bat -o "$env:TEMP\claudedesk-install.bat"; cmd /c "$env:TEMP\claudedesk-install.bat" nopause
+
+   Windows (Git Bash):
+     powershell -NoProfile -Command 'curl.exe -fsSL http://__CLAUDEDESK_IP__/install-win.bat -o $env:TEMP\claudedesk-install.bat; cmd /c $env:TEMP\claudedesk-install.bat nopause'
+
+   Windows (cmd.exe):
+     curl.exe -fsSL http://__CLAUDEDESK_IP__/install-win.bat -o "%TEMP%\claudedesk-install.bat" && "%TEMP%\claudedesk-install.bat" nopause
+
+   Os instaladores:
+   - confirmam que existe Python 3.8+ (no macOS, se faltar, abrem o instalador
+     das ferramentas de linha de comando da Apple; no Windows tentam o winget);
+   - descarregam http://__CLAUDEDESK_IP__/companion.py para ~/claudedesk/;
+   - ativam o arranque automatico: LaunchAgent no macOS
+     (~/Library/LaunchAgents/local.claudedesk.companion.plist), atalho na pasta
+     Startup no Windows, servico systemd do utilizador no Linux;
+   - arrancam o companion de imediato (registo em ~/claudedesk/companion.log).
+
+2. Confirma que ficou a funcionar (espera ~10 s):
+     curl -s http://__CLAUDEDESK_IP__/api/status
+   Deve mostrar "claude_online": true. O ecra do ClaudeDesk passa de OFFLINE para LIVE.
+
+3. Se nao ficar online:
+   - le ~/claudedesk/companion.log;
+   - corre o companion a mao para ver o que se passa:
+       python3 ~/claudedesk/claudedesk_companion.py --dry-run --once
+     (no Windows: py -3 ou python em vez de python3)
+   - o computador e o ClaudeDesk tem de estar na mesma rede Wi-Fi.
+   - macOS: se aparecer o pedido "encontrar dispositivos na rede local", o
+     utilizador tem de carregar em Permitir.
+
+Nao e preciso editar nenhum ficheiro do Claude Code nem instalar pacotes.
+
+
+INSTALACAO MANUAL (qualquer sistema)
+------------------------------------
+1. Descarrega http://__CLAUDEDESK_IP__/companion.py (grava como claudedesk_companion.py)
+2. Corre:  python3 claudedesk_companion.py   (no Windows: py -3 claudedesk_companion.py)
+   Deixa a janela aberta. Opcoes: --host IP, --limit TOKENS, --dry-run
+
+
+DESINSTALAR
+-----------
+macOS:
+  launchctl unload ~/Library/LaunchAgents/local.claudedesk.companion.plist
+  rm -rf ~/claudedesk ~/Library/LaunchAgents/local.claudedesk.companion.plist
+Linux:
+  systemctl --user disable --now claudedesk.service
+  rm -rf ~/claudedesk ~/.config/systemd/user/claudedesk.service ~/.config/autostart/claudedesk.desktop
+Windows:
+  apagar a pasta %USERPROFILE%\claudedesk e o atalho "ClaudeDesk" em shell:startup
+  (e terminar o processo pythonw.exe do companion no Gestor de Tarefas)
+
+
+OUTROS ENDERECOS DO CLAUDEDESK
+------------------------------
+  /                  pagina principal (estado, mascote, cidade, instaladores)
+  /api/status        estado em JSON
+  /api/claude        POST com o estado do Claude Code (usado pelo companion)
+  /companion.py      o script companion
+  /install-mac.sh    instalador macOS
+  /install-win.bat   instalador Windows
+  /install-linux.sh  instalador Linux

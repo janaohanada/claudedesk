@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClaudeDesk</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#141413;color:#f0eee6;max-width:620px;margin:auto;padding:16px;line-height:1.45}
+h1{color:#d97757;margin-bottom:4px}h2{color:#d97757;font-size:1.15em;margin-top:30px}
+.card{background:#242321;border-radius:10px;padding:14px;margin:10px 0}
+input,select{padding:8px;border-radius:6px;border:1px solid #555;background:#1b1b1a;color:#f0eee6}
+input{width:60%}
+button,.btn{display:inline-block;padding:8px 14px;border:0;border-radius:6px;background:#d97757;color:#141413;font-weight:600;cursor:pointer;text-decoration:none;font-size:.95em}
+.btn.big{padding:12px 18px;font-size:1.05em}
+code{background:#1b1b1a;padding:2px 6px;border-radius:4px;color:#d97757}
+small,.dim{color:#9a978e}
+.tabs{display:flex;gap:6px;margin-top:10px}
+.tab{flex:1;background:#242321;color:#f0eee6;border:1px solid #3c3a36}
+.tab.on{background:#d97757;color:#141413;border-color:#d97757}
+.panel{display:none}.panel.on{display:block}
+.cmd{display:flex;gap:6px;align-items:stretch;margin:8px 0}
+.cmd input{flex:1;width:auto;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85em;color:#d97757}
+ol{padding-left:20px;margin:6px 0}li{margin:4px 0}
+.ok{color:#78c478}
+</style>
+</head>
+<body>
+<h1>ClaudeDesk</h1>
+<div class="dim">o teu monitor do Claude Code</div>
+
+<div class="card">
+Estado Claude: <b>{{STATE}}</b><br>
+IP: <code>{{IP}}</code> &middot; <code>http://claudedesk.local</code><br>
+Cidade: <b>{{CITY}}</b>{{WX}}<br>
+<small>Firmware {{FW}} &middot; RAM livre {{HEAP}} kB</small>
+</div>
+
+<h2>Ligar ao computador</h2>
+<div class="card">
+<div class="dim">Instala o <b>companion</b> neste computador: um pequeno programa que l&ecirc; o que o Claude Code est&aacute; a fazer e envia para o ClaudeDesk. Arranca sozinho sempre que ligas o computador. Nada sai da tua rede.</div>
+<div class="tabs">
+  <button class="tab" data-os="mac" onclick="tab('mac')">macOS</button>
+  <button class="tab" data-os="win" onclick="tab('win')">Windows</button>
+  <button class="tab" data-os="linux" onclick="tab('linux')">Linux</button>
+</div>
+
+<div class="panel" id="p-mac">
+<ol>
+<li>Abre o <b>Terminal</b> (<code>Cmd</code> + <code>Espa&ccedil;o</code>, escreve <i>Terminal</i> e Enter).</li>
+<li>Cola este comando e carrega em Enter:</li>
+</ol>
+<div class="cmd"><input id="c-mac" readonly value="curl -fsSL http://{{HOST}}/install-mac.sh | bash"><button onclick="cp('c-mac',this)">Copiar comando</button></div>
+<small>Porqu&ecirc; no Terminal? Assim o macOS n&atilde;o bloqueia nada (sem avisos do Gatekeeper). Instala em <code>~/claudedesk</code> e cria um LaunchAgent para arrancar com o Mac.<br>
+Se o Mac pedir para instalar as <i>ferramentas de linha de comando</i> (para o Python 3), aceita e volta a colar o comando.
+Se perguntar se o <i>python3</i> pode encontrar dispositivos na rede local, carrega em <b>Permitir</b>.</small>
+</div>
+
+<div class="panel" id="p-win">
+<ol>
+<li>Descarrega o instalador e abre-o (duplo clique):</li>
+</ol>
+<p><a class="btn big" href="/install-win.bat" download="instalar-claudedesk.bat">Descarregar instalador (.bat)</a></p>
+<small>Se o Windows mostrar <i>"O Windows protegeu o PC"</i>, carrega em <b>Mais informa&ccedil;&otilde;es</b> &rarr; <b>Executar mesmo assim</b>. Se o browser avisar sobre o ficheiro, escolhe <b>Manter</b>.
+Precisa do Python 3: se faltar, o instalador tenta instal&aacute;-lo sozinho (winget).</small>
+<p class="dim" style="margin-top:14px">Ou, sem descarregar nada: carrega em <code>Win</code> + <code>R</code>, cola isto e Enter:</p>
+<div class="cmd"><input id="c-win" readonly value='cmd /c curl.exe -fsSLo "%TEMP%\claudedesk-install.bat" http://{{HOST}}/install-win.bat && "%TEMP%\claudedesk-install.bat"'><button onclick="cp('c-win',this)">Copiar</button></div>
+</div>
+
+<div class="panel" id="p-linux">
+<ol>
+<li>Abre um terminal.</li>
+<li>Cola este comando e carrega em Enter:</li>
+</ol>
+<div class="cmd"><input id="c-linux" readonly value="curl -fsSL http://{{HOST}}/install-linux.sh | bash"><button onclick="cp('c-linux',this)">Copiar comando</button></div>
+<small>Precisa do <code>python3</code> (j&aacute; vem na maioria das distribui&ccedil;&otilde;es). Instala em <code>~/claudedesk</code> e cria um servi&ccedil;o systemd do utilizador.</small>
+</div>
+
+<p style="margin-top:16px"><b>Preferes que seja o Claude Code a fazer isto?</b> Diz-lhe:</p>
+<div class="cmd"><input id="c-cc" readonly value="Configura o ClaudeDesk seguindo http://{{HOST}}/setup"><button onclick="cp('c-cc',this)">Copiar</button></div>
+<small>Manual: <a href="/companion.py" style="color:#d97757">claudedesk_companion.py</a> (corre com <code>python3 claudedesk_companion.py</code>) &middot; <a href="/setup" style="color:#d97757">instru&ccedil;&otilde;es em texto</a></small>
+</div>
+
+<h2>Mascote</h2>
+<form class="card" method="post" action="/pet"><select name="pet">{{PET_OPTIONS}}</select> <button>Escolher</button></form>
+
+<h2>Chap&eacute;u da mascote</h2>
+<form class="card" method="post" action="/hat"><select name="hat" style="max-width:100%">{{HAT_OPTIONS}}</select> <button>Escolher</button>
+<br><small>Em autom&aacute;tico, a mascote muda de chap&eacute;u com as &eacute;pocas do ano: Natal, Ano Novo, S. Valentim, Carnaval, P&aacute;scoa, Santos Populares, ver&atilde;o e Halloween.</small></form>
+
+<h2>Mudar cidade</h2>
+<form class="card" method="post" action="/city"><input name="city" placeholder="ex: Porto"> <button>Guardar</button></form>
+
+<h2>Atualiza&ccedil;&otilde;es</h2>
+<form class="card" method="post" action="/ota">
+Firmware <b>{{FW}}</b> &middot; &uacute;ltima no GitHub: <b>{{OTA_LATEST}}</b><br>
+<small>Estado: {{OTA_STATUS}}</small><br><br>
+<input name="repo" value="{{OTA_REPO}}" placeholder="utilizador/repositorio"> <button>Guardar</button><br>
+<label><input type="checkbox" name="auto" style="width:auto" {{OTA_AUTO}}> Atualizar sozinho (verifica 2 x por dia)</label><br><br>
+<button name="action" value="now">Procurar e instalar agora</button>
+<br><small>As atualiza&ccedil;&otilde;es v&ecirc;m das releases do reposit&oacute;rio no GitHub (ficheiros <code>version.txt</code> e <code>firmware.bin</code>). A liga&ccedil;&atilde;o &eacute; HTTPS verificada.</small>
+</form>
+
+<h2>Wi-Fi</h2>
+<form class="card" method="post" action="/reset-wifi" onsubmit="return confirm('Esquecer o Wi-Fi e abrir o portal de configuracao?')">
+<button>Repor Wi-Fi</button> <small>(ou mant&eacute;m a tecla t&aacute;til 10 s)</small></form>
+
+<script>
+function tab(os){
+  document.querySelectorAll('.tab').forEach(function(b){b.classList.toggle('on',b.dataset.os==os)});
+  document.querySelectorAll('.panel').forEach(function(p){p.classList.toggle('on',p.id=='p-'+os)});
+}
+function cp(id,btn){
+  var el=document.getElementById(id),t=btn.textContent;
+  function done(){btn.textContent='Copiado!';setTimeout(function(){btn.textContent=t},1800)}
+  if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(el.value).then(done,fallback)}else{fallback()}
+  function fallback(){el.focus();el.select();el.setSelectionRange(0,99999);try{document.execCommand('copy');done()}catch(e){}}
+}
+var ua=navigator.userAgent;
+tab(/Windows/i.test(ua)?'win':(/Linux|X11/i.test(ua)&&!/Android/i.test(ua))?'linux':'mac');
+</script>
+</body>
+</html>
