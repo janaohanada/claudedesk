@@ -44,7 +44,7 @@ static const char *DEVICE_NAME = "ClaudeDesk";
 static const char *AP_NAME = "ClaudeDesk";
 static const char *HOSTNAME = "claudedesk";
 static const uint16_t UDP_PORT = 4210;
-static const char *FW_VERSION = "2.2.0";
+static const char *FW_VERSION = "2.2.1";
 
 // ---------------------------------------------------------------- colours
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -1531,7 +1531,10 @@ void setupServer() {
     if (r.startsWith("https://github.com/")) r.remove(0, 19);
     while (r.endsWith("/")) r.remove(r.length() - 1);
     if (r.endsWith(".git")) r.remove(r.length() - 4);
-    if (r.length() == 0 || validRepo(r.c_str())) {
+    if (r.length() == 0) {             // empty field = back to the built-in repository
+      strlcpy(otaRepo, OTA_REPO, sizeof(otaRepo));
+      prefs.remove("otarepo");
+    } else if (validRepo(r.c_str())) {
       strlcpy(otaRepo, r.c_str(), sizeof(otaRepo));
       prefs.putString("otarepo", otaRepo);
     }
