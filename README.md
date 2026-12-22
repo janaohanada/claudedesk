@@ -99,7 +99,7 @@ Quando o Claude começa a trabalhar, o ClaudeDesk salta para o ecrã **Agentes**
 
 Quando o Claude fica à espera de ti (uma autorização, uma pergunta, ou uma ferramenta sem resposta há mais de 10 s), o ecrã ganha uma **borda laranja a pulsar**, a mascote mostra um balão **"!"** e o estado passa a **ATENCAO**. O ClaudeDesk salta para o ecrã Agentes, a não ser que tenhas um ecrã fixo.
 O aviso desaparece sozinho quando respondes. Um toque esconde-o até ao próximo pedido.
-É uma estimativa: um comando muito demorado (um build, por exemplo) também pode acender o aviso.
+Para não confundir um comando demorado (um build, por exemplo) com um pedido de autorização, o companion vê se o Claude Code já abriu uma shell para esse comando. Se abriu, o comando está a correr e não há aviso.
 
 ### Modo descanso
 

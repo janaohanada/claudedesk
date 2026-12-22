@@ -39,7 +39,7 @@ import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-COMPANION_VERSION = "2.4.0"
+COMPANION_VERSION = "2.4.1"
 UDP_PORT = 4210
 LOCK_PORT = 4211             # localhost UDP port used as a "single instance" lock
 # Quando o script e descarregado da propria TV (http://claudedesk.local/companion.py),
@@ -52,6 +52,7 @@ DONE_WINDOW = 15 * 60        # s: a finished session shows as "done" for this lo
 # "atencao": o Claude pediu uma ferramenta e nao ha resposta (normalmente a espera de autorizacao)
 ASK_TOOLS = ("AskUserQuestion", "ExitPlanMode")   # perguntas ao utilizador: aviso imediato
 NO_ATTN_TOOLS = ("Task", "Agent")                 # subagentes: demoram, mas nao esperam por ti
+SHELL_TOOLS = ("Bash", "PowerShell")              # comandos: se ja ha uma shell a correr, nao e espera
 ATTN_AFTER = 10              # s sem resposta (e sem escrita no ficheiro) ate contar como "a espera"
 ATTN_MAX = 20 * 60           # s: depois disto desiste (sessao provavelmente abandonada)
 UPDATE_EVERY = 6 * 3600      # s entre verificacoes de versao nova do companion na TV
@@ -216,8 +217,115 @@ class Session:
         pending = (now - self.tool_ts).total_seconds()
         need = 1 if self.last_tool in ASK_TOOLS else ATTN_AFTER
         if pending >= need and quiet >= need and pending < ATTN_MAX:
+            # a long command looks exactly like a permission prompt in the transcript; tell them
+            # apart by the process list: an approved command runs in a shell started by Claude Code
+            if self.last_tool in SHELL_TOOLS and shell_running_since(self.tool_ts.timestamp()):
+                return None
             return int(pending)
         return None
+
+
+# --------------------------------------------------------------------------- running commands
+SHELLS = {"bash", "zsh", "sh", "dash", "fish", "ksh", "cmd", "powershell", "pwsh"}
+_proc_cache = [0.0, None]
+
+
+def _base(path):
+    b = os.path.basename(path.strip().strip('"')).lower()
+    return b[:-4] if b.endswith(".exe") else b
+
+
+def _procs_posix():
+    """[(pid, ppid, start_epoch, is_claude, is_shell)] from ps (macOS and Linux)."""
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,etime=,args="], capture_output=True, text=True,
+                         timeout=5, env=dict(os.environ, LC_ALL="C")).stdout
+    now, procs = time.time(), []
+    for line in out.splitlines():
+        f = line.split(None, 3)
+        if len(f) < 4:
+            continue
+        et, secs = f[2], 0
+        days = 0
+        if "-" in et:
+            d, et = et.split("-", 1)
+            days = int(d)
+        for part in et.split(":"):
+            secs = secs * 60 + int(part)
+        args = f[3]
+        first = _base(args.split()[0]) if args.split() else ""
+        is_claude = first == "claude" or any(_base(a) == "claude" for a in args.split()[1:3]) \
+            or "@anthropic-ai/claude-code" in args
+        procs.append((int(f[0]), int(f[1]), now - days * 86400 - secs, is_claude, first.lstrip("-") in SHELLS))
+    return procs
+
+
+def _procs_windows():
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.windll.kernel32
+
+    class PE(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_size_t), ("mod", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("ppid", wintypes.DWORD), ("prio", ctypes.c_long), ("flags", wintypes.DWORD),
+                    ("exe", ctypes.c_wchar * 260)]
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.OpenProcess.restype = wintypes.HANDLE
+    snap = k32.CreateToolhelp32Snapshot(2, 0)   # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        raise OSError("snapshot")
+    rows = []
+    try:
+        e = PE()
+        e.dwSize = ctypes.sizeof(PE)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            rows.append((e.pid, e.ppid, _base(e.exe)))
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+
+    def started(pid):
+        h = k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return 0.0
+        try:
+            c, x, kt, ut = (wintypes.FILETIME() for _ in range(4))
+            if not k32.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(x), ctypes.byref(kt), ctypes.byref(ut)):
+                return 0.0
+            return ((c.dwHighDateTime << 32) | c.dwLowDateTime) / 1e7 - 11644473600
+        finally:
+            k32.CloseHandle(h)
+    # claude.exe (native install) or node.exe (npm install, command line not readable cheaply)
+    return [(pid, ppid, started(pid) if name in SHELLS else 0.0, name in ("claude", "node"), name in SHELLS)
+            for pid, ppid, name in rows]
+
+
+def shell_running_since(ts):
+    """True if a shell started by Claude Code (up to 3 levels down) began at/after ts."""
+    now = time.time()
+    if now - _proc_cache[0] > 4:
+        try:
+            _proc_cache[1] = _procs_windows() if os.name == "nt" else _procs_posix()
+        except Exception:
+            _proc_cache[1] = None
+        _proc_cache[0] = now
+    procs = _proc_cache[1]
+    if not procs:
+        return False   # unknown: keep the warning (old behaviour)
+    parent = {p[0]: p[1] for p in procs}
+    claude = {p[0] for p in procs if p[3]}
+    for pid, ppid, start, _, is_shell in procs:
+        if not is_shell or start < ts - 3:
+            continue
+        a = ppid
+        for _ in range(3):
+            if a in claude:
+                return True
+            a = parent.get(a)
+            if a is None:
+                break
+    return False
 
 
 class Tracker:
