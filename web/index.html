@@ -32,7 +32,7 @@ ol{padding-left:20px;margin:6px 0}li{margin:4px 0}
 Estado Claude: <b>{{STATE}}</b><br>
 IP: <code>{{IP}}</code> &middot; <code>http://claudedesk.local</code><br>
 Cidade: <b>{{CITY}}</b>{{WX}}<br>
-<small>Firmware {{FW}} &middot; RAM livre {{HEAP}} kB</small>
+{{EXTRA}}<small>Firmware {{FW}} &middot; RAM livre {{HEAP}} kB</small>
 </div>
 
 <h2>Ligar ao computador</h2>
@@ -86,6 +86,14 @@ Precisa do Python 3: se faltar, o instalador tenta instal&aacute;-lo sozinho (wi
 <h2>Chap&eacute;u da mascote</h2>
 <form class="card" method="post" action="/hat"><select name="hat" style="max-width:100%">{{HAT_OPTIONS}}</select> <button>Escolher</button>
 <br><small>Em autom&aacute;tico, a mascote muda de chap&eacute;u com as &eacute;pocas do ano: Natal, Ano Novo, S. Valentim, Carnaval, P&aacute;scoa, Santos Populares, ver&atilde;o e Halloween.</small></form>
+
+<h2>Ecr&atilde;</h2>
+<form class="card" method="post" action="/display">
+Brilho: <select name="bright">{{BRIGHT_OPTIONS}}</select><br><br>
+Modo descanso: <select name="rest" style="max-width:100%">{{REST_OPTIONS}}</select><br>
+<small class="dim">Em descanso o brilho baixa para ~10% e aparece o rel&oacute;gio com a mascote a dormir. Acorda com um toque, quando o Claude trabalha ou quando usas o computador.</small><br><br>
+<button>Guardar</button>
+</form>
 
 <h2>Mudar cidade</h2>
 <form class="card" method="post" action="/city"><input name="city" placeholder="ex: Porto"> <button>Guardar</button></form>

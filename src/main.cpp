@@ -18,6 +18,8 @@
 //
 // Touch key (GPIO32): tap = next screen, double tap = pin this screen / back to the cycle, hold 2 s on the Mascote screen = next pet,
 // hold 10 s = forget Wi-Fi and reopen portal.
+// v2.4: attention border when Claude waits for you, rest mode (dim backlight after 30 min without
+// activity), streak + daily record, Tamagotchi hearts and a small celebration when a task ends.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -39,12 +41,15 @@
 #define TFT_VCC_PIN 21          // display power enable, active LOW (Freenove sketches)
 #define TOUCH_PIN 32            // capacitive touch key (Freenove Sketch_02.2)
 #define BOOT_KEY_PIN 0           // the physical BOOT button works as the same key
+#define BL_PIN 19                // backlight, ACTIVE LOW (TFT_BACKLIGHT_ON=LOW)
+#define BL_CH 4                  // LEDC channel (timer 2) for the backlight PWM
+#define BL_FREQ 20000            // Hz: above hearing, far from the touch sensor's timing
 
 static const char *DEVICE_NAME = "ClaudeDesk";
 static const char *AP_NAME = "ClaudeDesk";
 static const char *HOSTNAME = "claudedesk";
 static const uint16_t UDP_PORT = 4210;
-static const char *FW_VERSION = "2.3.1";
+static const char *FW_VERSION = "2.4.0";
 
 // ---------------------------------------------------------------- colours
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -90,9 +95,33 @@ struct ClaudeState {
   char model[24] = "";
   char project[32] = "";
   char activity[48] = "";
+  bool attn = false;       // Claude waits for the user (permission / question)
+  int streak = -1;         // from the companion (-1 = old companion, unknown)
+  int best = 0;
+  bool activeToday = false;
+  char today[12] = "";
+  int inputIdle = -1;      // s since the last keyboard/mouse input on the computer
+  char cv[12] = "";        // companion version
   uint32_t lastUpdate = 0;
   bool ever = false;
 } cs;
+
+// attention, rest mode, streak, hearts, celebration (v2.4)
+bool attnDismissed = false;     // a tap hides the border until the next request
+uint32_t lastActivity = 0;      // millis of the last Claude/computer/touch activity
+uint32_t lastWorkMs = 0;        // millis of the last update with Claude working
+bool resting = false;
+bool swallowRelease = false;    // the press that woke the screen does nothing else
+uint8_t brightPref = 100;       // % normal brightness
+uint8_t restMin = 30;           // minutes without activity until rest (0 = never)
+const uint8_t REST_BRIGHT = 10; // % while resting
+float blLevel = 0;              // current backlight level 0..255 (fades to blTarget)
+int blTarget = 255;
+int stDay = 0, stLen = 0, stBest = 0;   // persistent streak (day number) and record
+bool streakKnown = false;
+uint32_t celebrateUntil = 0;
+uint16_t toastCol = 0;
+const char *toastSub = nullptr;
 
 struct Weather {
   bool valid = false;
@@ -118,6 +147,9 @@ uint32_t pendingTapAt = 0;      // first tap of a possible double tap
 const uint32_t DOUBLE_TAP_MS = 400;   // max gap between the 1st release and the 2nd press
 uint32_t toastUntil = 0;        // short message at the bottom of the screen
 const char *toastMsg = "";
+bool attnShown();
+int hearts();
+int streakNow();
 
 // boot splash
 bool splashXmas = false;
@@ -510,6 +542,37 @@ void drawPet(int x, int y, int p, Mood mood, uint8_t hat, bool legs = true) {
   }
 }
 
+// small twinkling 4-point star
+void drawStar(int x, int y, int s, uint16_t c) {
+  fRect(x - s, y, 2 * s + 1, 1, c);
+  fRect(x, y - s, 1, 2 * s + 1, c);
+  fRect(x - 1, y - 1, 3, 3, c);
+}
+bool celebrating() { return millis() < celebrateUntil; }
+// stars around a pet drawn at (x, y), w x h pixels
+void drawCelebration(int x, int y, int w, int h) {
+  static const int8_t P[4][2] = {{-8, 10}, {104, 0}, {-4, 70}, {108, 62}};
+  static const uint16_t cols[] = {C_YELLOW, C_CREAM, C_ORANGE, C_YELLOW};
+  for (int i = 0; i < 4; i++) {
+    if (((frame + i * 3) / 2) % 3 == 0) continue;   // twinkle
+    int sx = x + P[i][0] * w / 100, sy = y + P[i][1] * h / 100;
+    drawStar(sx, sy, ((frame / 2 + i) % 2) ? 3 : 2, cols[i]);
+  }
+}
+// "!" speech bubble (attention)
+void drawBang(int cx, int cy, int r) {
+  bool on = (frame / 4) % 2;
+  fCircle(cx, cy, r, on ? C_ORANGE : C_YELLOW);
+  fTri(cx - r / 2, cy + r - 2, cx + 1, cy + r - 2, cx - r, cy + r + r / 2, on ? C_ORANGE : C_YELLOW);
+  txt("!", cx + 1, cy - (r > 9 ? 12 : 7), C_BG, TC_DATUM, r > 9 ? 4 : 2);
+}
+// little flame (streak)
+void drawFlame(int x, int y) {   // ~7x10 px, top-left at x,y
+  fCircle(x + 3, y + 6, 3, C_ORANGE);
+  fTri(x, y + 6, x + 6, y + 6, x + 3, y, C_ORANGE);
+  fCircle(x + 3, y + 7, 1, C_YELLOW);
+}
+
 void setPet(int i) {
   if (i < 0 || i >= PET_COUNT) return;
   petIdx = i;
@@ -569,6 +632,7 @@ void fmtTok(uint32_t v, char *out, size_t n) {
   else snprintf(out, n, "%u", (unsigned)v);
 }
 bool claudeOnline() { return cs.ever && (millis() - cs.lastUpdate) < 90000; }
+bool attnShown() { return claudeOnline() && cs.attn && !attnDismissed; }
 int usagePct() {
   if (cs.pct >= 0) return cs.pct;
   if (cs.limit > 0) return (int)((uint64_t)cs.tokens * 100 / cs.limit);
@@ -582,10 +646,12 @@ Mood currentMood() {
 }
 const char *stateName() {
   if (!claudeOnline()) return "OFFLINE";
+  if (cs.attn) return "ATENCAO";
   return cs.working > 0 ? "WORKING" : cs.done > 0 ? "DONE" : "IDLE";
 }
 uint16_t stateColor() {
   if (!claudeOnline()) return C_DIM;
+  if (cs.attn) return C_YELLOW;
   return cs.working > 0 ? C_ORANGE : cs.done > 0 ? C_GREEN : C_CREAM;
 }
 
@@ -839,7 +905,11 @@ void drawAgents() {
   liveBadge();
   hLine(10, 30, 220, C_ORANGE_D);
 
-  drawPet(12, 42, 4, currentMood(), HAT_NONE);
+  int py = 42;
+  if (celebrating()) py -= (int)(fabsf(sinf(frame * 0.6f)) * 6);
+  drawPet(12, py, 4, celebrating() ? M_DONE : currentMood(), HAT_NONE);
+  if (celebrating()) drawCelebration(12, 42, 48, 36);
+  if (attnShown()) drawBang(58, 44, 8);
   txt(stateName(), 70, 40, stateColor(), TL_DATUM, 4);
   activityLine(buf, sizeof(buf), 160);
   txt(buf, 70, 68, C_DIM, TL_DATUM, 2);
@@ -869,7 +939,22 @@ void drawAgents() {
   }
 
   hLine(10, 192, 220, C_LINE);
-  txt("Tarefas hoje", 10, 202, C_CREAM, TL_DATUM, 2);
+  if (streakKnown) {
+    txt("Tarefas hoje", 10, 197, C_CREAM, TL_DATUM, 2);
+    int st = streakNow();
+    int x = 10;
+    bool rec = millis() < celebrateUntil + 3000 && cs.tasks >= stBest && stBest > 0;
+    if (st > 0) {
+      drawFlame(x, 214);
+      snprintf(buf, sizeof(buf), st == 1 ? "1 dia" : "%d dias", st);
+      txt(buf, x + 10, 216, C_ORANGE, TL_DATUM, 1);
+      x += 14 + txtWidth(buf, 1) + 8;
+    }
+    snprintf(buf, sizeof(buf), "recorde %d", stBest);
+    txt(buf, x, 216, rec && (frame / 3) % 2 ? C_YELLOW : C_DIM, TL_DATUM, 1);
+  } else {
+    txt("Tarefas hoje", 10, 202, C_CREAM, TL_DATUM, 2);
+  }
   snprintf(buf, sizeof(buf), "%d", cs.tasks);
   txt(buf, 230, 198, C_ORANGE, TR_DATUM, 4);
 }
@@ -920,15 +1005,22 @@ void drawMascot() {
   Mood m = currentMood();
   const int p = 12, w = 12 * p;
   int x = 120 - w / 2, y = 62;
+  int hs = hearts();
+  bool sad = hs == 0 && m == M_SLEEP;
+  if (celebrating() && m != M_WORK) m = M_DONE;
   if (m == M_DONE) {
     drawConfetti();
-    y -= (int)(fabsf(sinf(frame * 0.35f)) * 14);   // jump
+    y -= (int)(fabsf(sinf(frame * (celebrating() ? 0.6f : 0.35f))) * 14);   // jump
   } else if (m == M_SLEEP) {
-    y += ((frame / 8) % 2);                          // slow breathing
+    y += ((frame / (sad ? 16 : 8)) % 2);             // slow breathing (slower when sad)
   }
   txt(PETS[petIdx].name, 10, 8, C_DIM, TL_DATUM, 2);
-  txt("2s = trocar", 230, 10, C_LINE, TR_DATUM, 1);
+  txt("2s = trocar", 10, 26, C_LINE, TL_DATUM, 1);
+  for (int i = 0; i < 5; i++)                        // Tamagotchi hearts
+    drawHeart(226 - (4 - i) * 13, 10, 5, i < hs ? C_RED : C_LINE);
   drawPet(x, y, p, m, activeHat(), m != M_WORK);
+  if (celebrating()) drawCelebration(x, 62, w, 9 * p);
+  if (attnShown()) drawBang(x + w + 6, 62, 13);
 
   if (m == M_WORK) {   // typing on a keyboard
     int ky = 62 + 7 * p - 4;
@@ -948,8 +1040,9 @@ void drawMascot() {
     }
   }
 
-  const char *label = !claudeOnline() ? "Offline..." : m == M_WORK ? "A trabalhar" :
-                      m == M_DONE ? "Feito!" : "A dormir...";
+  const char *label = !claudeOnline() ? (sad ? "Saudades..." : "Offline...") :
+                      cs.attn ? "Precisa de ti!" : m == M_WORK ? "A trabalhar" :
+                      m == M_DONE ? "Feito!" : sad ? "Saudades..." : "A dormir...";
   txt(label, 120, 190, stateColor(), TC_DATUM, 4);
   char buf[48];
   if (claudeOnline() && cs.project[0]) {
@@ -997,10 +1090,12 @@ void drawReady() {
 
 void drawHoldOverlay() {
   if (millis() < toastUntil) {
+    uint16_t c = toastCol ? toastCol : C_ORANGE;
     fRRect(30, 186, 180, 36, 8, C_PANEL);
-    dRRect(30, 186, 180, 36, 8, C_ORANGE);
-    txt(toastMsg, 120, 191, C_CREAM, TC_DATUM, 2);
-    txt(pinned ? "2 toques = voltar ao ciclo" : "2 toques = fixar ecra", 120, 208, C_DIM, TC_DATUM, 1);
+    dRRect(30, 186, 180, 36, 8, c);
+    txt(toastMsg, 120, 191, toastCol ? toastCol : C_CREAM, TC_DATUM, 2);
+    txt(toastSub ? toastSub : pinned ? "2 toques = voltar ao ciclo" : "2 toques = fixar ecra", 120, 208, C_DIM,
+        TC_DATUM, 1);
   }
   if (screen == SCR_MASCOT && holdMs >= 1000 && holdMs < 3000) {
     fRRect(30, 96, 180, 40, 8, C_PANEL);
@@ -1018,7 +1113,40 @@ void drawHoldOverlay() {
   drawBar(34, 142, 172, 10, p, C_ORANGE);
 }
 
+// soft pulsing orange border while Claude waits for the user
+void drawAttnBorder() {
+  float k = 0.5f + 0.5f * sinf(millis() * 0.004f);   // ~1.6 s period
+  uint16_t c = rgb(120 + (int)(97 * k), 62 + (int)(57 * k), 44 + (int)(43 * k));
+  fRect(0, 0, 240, 3, c);
+  fRect(0, 237, 240, 3, c);
+  fRect(0, 0, 3, 240, c);
+  fRect(237, 0, 3, 240, c);
+}
+
+// rest mode: dim screen with the clock and the pet asleep
+void drawRest() {
+  char buf[24];
+  struct tm t;
+  bool tv = localTm(t);
+  if (tv) snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
+  else strlcpy(buf, "--:--", sizeof(buf));
+  txt(buf, 120, 46, C_DIM, TC_DATUM, 7);
+  if (tv) {
+    snprintf(buf, sizeof(buf), "%s %d %s", DOW[t.tm_wday], t.tm_mday, MON[t.tm_mon]);
+    txt(buf, 120, 104, C_LINE, TC_DATUM, 2);
+  }
+  int x = 120 - 24, y = 150 + ((frame / 6) % 2);
+  drawPet(x, y, 4, M_SLEEP, activeHat());
+  int phase = frame % 24;
+  for (int i = 0; i < 2; i++) {
+    int zp = (phase + i * 12) % 24;
+    txt("z", x + 52 + zp / 2, y - zp / 2, C_LINE, TL_DATUM, 2);
+  }
+  txt("toca para acordar", 120, 218, C_LINE, TC_DATUM, 1);
+}
+
 void drawCurrent() {
+  if (resting) { drawRest(); return; }
   switch (screen) {
     case SCR_GENERAL: drawGeneral(); break;
     case SCR_WEATHER: drawWeather(); break;
@@ -1028,7 +1156,116 @@ void drawCurrent() {
   }
   drawDots();
   if (holdMs > 0) dCircle(120 + 14 * (SCR_COUNT - 1) / 2 + 16, 233, 4, C_ORANGE);
+  if (attnShown()) drawAttnBorder();
   drawHoldOverlay();
+}
+
+// ---------------------------------------------------------------- backlight (PWM) + rest mode
+void blInit() {
+  // TFT_eSPI drove the pin LOW (on); hand it to the LEDC peripheral. Active LOW: the pin is LOW
+  // for (255 - duty)/255 of the time, so duty = 255 - level.
+  ledcSetup(BL_CH, BL_FREQ, 8);
+  ledcAttachPin(BL_PIN, BL_CH);
+  blLevel = 255;
+  blTarget = 255;
+  ledcWrite(BL_CH, 0);
+}
+int pctToLevel(int pct) { return constrain(pct * 255 / 100, 8, 255); }
+void blApply() {
+  blTarget = pctToLevel(resting ? min<int>(REST_BRIGHT, brightPref) : brightPref);
+}
+void blPoll() {   // smooth fade towards the target
+  static uint32_t last = 0;
+  if (millis() - last < 15) return;
+  last = millis();
+  if ((int)blLevel == blTarget) return;
+  float d = blTarget - blLevel;
+  blLevel += fabsf(d) < 3 ? d : d * 0.12f;
+  ledcWrite(BL_CH, 255 - (int)lroundf(blLevel));
+}
+void blNow(int pct) {   // immediate (OTA progress, Wi-Fi reset)
+  blLevel = blTarget = pctToLevel(pct);
+  ledcWrite(BL_CH, 255 - blTarget);
+}
+void activity() { lastActivity = millis(); }
+void setResting(bool r) {
+  if (r == resting) return;
+  resting = r;
+  Serial.printf("[rest] %s\n", r ? "dim" : "awake");
+  if (!r) screenSince = millis();
+  blApply();
+}
+void restPoll() {
+  if (!resting && restMin && millis() - lastActivity > (uint32_t)restMin * 60000UL) setResting(true);
+  else if (resting && (!restMin || millis() - lastActivity < 1000)) setResting(false);
+}
+
+// ---------------------------------------------------------------- streak + record + hearts
+int dayNumber(int y, int m, int d) {   // days since 1970-01-01 (civil calendar)
+  y -= m <= 2;
+  int era = (y >= 0 ? y : y - 399) / 400;
+  int yoe = y - era * 400;
+  int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+int parseDay(const char *s) {
+  int y, m, d;
+  if (!s || sscanf(s, "%d-%d-%d", &y, &m, &d) != 3 || y < 2020 || m < 1 || m > 12 || d < 1 || d > 31) return 0;
+  return dayNumber(y, m, d);
+}
+int todayNumber() {   // TV clock if synced, else the companion's date
+  struct tm t;
+  if (localTm(t)) return dayNumber(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+  return parseDay(cs.today);
+}
+int streakNow() { return stDay && stDay >= todayNumber() - 1 ? stLen : 0; }
+void saveStreak() {
+  prefs.putInt("stDay", stDay);
+  prefs.putInt("stLen", stLen);
+}
+// the companion knows ~8 days of history; the TV keeps the streak and the record for longer
+void updateStreak(int prevTasks) {
+  if (cs.streak < 0) return;   // companion older than 2.4
+  int T = parseDay(cs.today);
+  if (!T) return;
+  streakKnown = true;
+  int cst = cs.streak;
+  if (cst <= 0 && cs.activeToday) cst = 1;
+  int E = cs.activeToday ? T : T - 1;   // last active day
+  if (cst > 0 && stDay <= E) {
+    int n = stDay == E ? max(stLen, cst) : stDay == E - 1 ? max(stLen + 1, cst) : cst;
+    if (stDay != E || n != stLen) {
+      stDay = E;
+      stLen = n;
+      saveStreak();
+    }
+  }
+  int best = max(cs.best, cs.tasks);
+  if (best > stBest) {
+    bool record = stBest > 0 && cs.tasks > stBest && cs.tasks > prevTasks && prevTasks >= 0;
+    stBest = best;
+    prefs.putInt("best", stBest);
+    if (record) {
+      static char msg[32];
+      snprintf(msg, sizeof(msg), "Novo recorde: %d!", stBest);
+      toastMsg = msg;
+      toastSub = "tarefas num so dia";
+      toastCol = C_YELLOW;
+      toastUntil = millis() + 3500;
+    }
+  }
+}
+// 0-5 hearts: fed by today's tasks and the streak, they fade after hours without work
+int hearts() {
+  int h = min(4, (cs.tasks + 1) / 2) + (streakNow() >= 2 ? 1 : 0);
+  if (lastWorkMs || cs.ever) {
+    uint32_t since = millis() - (lastWorkMs ? lastWorkMs : 0);
+    h -= (int)(since / (2UL * 3600000UL));   // -1 every 2 h without Claude working
+  } else {
+    h = streakNow() >= 2 ? 1 : 0;
+  }
+  return constrain(h, 0, 5);
 }
 
 // ---------------------------------------------------------------- touch
@@ -1119,6 +1356,8 @@ void savePin() {
 void togglePin() {
   pinned = !pinned;
   toastMsg = pinned ? "Ecra fixo" : "Ciclo automatico";
+  toastSub = nullptr;
+  toastCol = 0;
   toastUntil = millis() + 2200;
   screenSince = millis();
   manualUntil = 0;
@@ -1132,6 +1371,20 @@ void nextScreen() {
 }
 
 void touchPoll() {   // handle the events produced by inputTask
+  if (holdMs > 0 || evTap || evLong) activity();
+  if (resting && (holdMs > 0 || evTap || evLong)) {   // first touch only wakes the screen
+    setResting(false);
+    evTap = evLong = 0;
+    pendingTapAt = 0;
+    swallowRelease = holdMs > 0;
+    return;
+  }
+  if (swallowRelease) {
+    if (holdMs > 0) return;
+    swallowRelease = false;
+    evTap = evLong = 0;
+    return;
+  }
   // single tap = next screen (after a short wait to see if a second tap follows),
   // double tap = pin / unpin the current screen
   while (evTap) {
@@ -1141,12 +1394,24 @@ void touchPoll() {   // handle the events produced by inputTask
     else pendingTapAt = now ? now : 1;
   }
   // fire the single tap only if no second press started in the window (holdMs > 0 = finger down)
-  if (pendingTapAt && holdMs == 0 && millis() - pendingTapAt >= DOUBLE_TAP_MS) { pendingTapAt = 0; nextScreen(); }
+  if (pendingTapAt && holdMs == 0 && millis() - pendingTapAt >= DOUBLE_TAP_MS) {
+    pendingTapAt = 0;
+    if (attnShown()) {   // the tap acknowledges the warning (it comes back on the next request)
+      attnDismissed = true;
+      toastMsg = "Aviso escondido";
+      toastSub = "volta no proximo pedido";
+      toastCol = 0;
+      toastUntil = millis() + 1800;
+    } else {
+      nextScreen();
+    }
+  }
   while (evLong) {
     evLong--;
     if (screen == SCR_MASCOT) setPet((petIdx + 1) % PET_COUNT);
   }
   if (evReset) {
+    blNow(100);
     renderFrame([] {
       txt("A repor Wi-Fi...", 120, 100, C_ORANGE, TC_DATUM, 4);
       txt("Liga-te a", 120, 140, C_CREAM, TC_DATUM, 2);
@@ -1159,14 +1424,16 @@ void touchPoll() {   // handle the events produced by inputTask
 }
 
 void autoRotate() {
-  if (pinned || millis() < manualUntil) return;
+  if (pinned || resting || attnShown() || millis() < manualUntil) return;
   if (millis() - screenSince > ROTATE_MS) setScreen((screen + 1) % SCR_COUNT);
 }
 
 // ---------------------------------------------------------------- Claude state input
 void applyClaudeJson(JsonDocument &d) {
   int prevWorking = cs.working;
+  int prevTasks = cs.ever ? cs.tasks : -1;
   bool wasOnline = claudeOnline();
+  bool prevAttn = cs.attn;
   cs.working = d["working"] | 0;
   cs.done = d["done"] | 0;
   cs.idle = d["idle"] | 0;
@@ -1181,8 +1448,27 @@ void applyClaudeJson(JsonDocument &d) {
   strlcpy(cs.model, d["model"] | "", sizeof(cs.model));
   strlcpy(cs.project, d["project"] | "", sizeof(cs.project));
   strlcpy(cs.activity, d["activity"] | "", sizeof(cs.activity));
+  cs.attn = (d["attn"] | 0) != 0;
+  cs.streak = d["streak"] | -1;
+  cs.best = d["best"] | 0;
+  cs.activeToday = (d["active_today"] | 0) != 0;
+  strlcpy(cs.today, d["today"] | "", sizeof(cs.today));
+  cs.inputIdle = d["input_idle"] | -1;
+  strlcpy(cs.cv, d["cv"] | "", sizeof(cs.cv));
   cs.lastUpdate = millis();
   cs.ever = true;
+
+  // activity keeps the screen awake: Claude working / waiting, or someone using the computer
+  if (cs.working > 0 || cs.attn || (cs.inputIdle >= 0 && cs.inputIdle < 120)) activity();
+  if (cs.working > 0) lastWorkMs = millis();
+  if (cs.attn && !prevAttn) {   // new request: show the warning (again) and go to Agentes
+    attnDismissed = false;
+    if (!pinned) { setScreen(SCR_AGENTS); manualUntil = 0; }
+    Serial.println("[attn] Claude espera por ti");
+  }
+  // a task finished: small celebration (not while it waits for you)
+  if (prevTasks >= 0 && cs.tasks > prevTasks && !cs.attn) celebrateUntil = millis() + 1500;
+  updateStreak(prevTasks);
   // when Claude starts working, jump to the agents screen (unless the user just tapped)
   if (cs.working > 0 && (prevWorking == 0 || !wasOnline) && millis() >= manualUntil && !pinned) setScreen(SCR_AGENTS);
 }
@@ -1389,6 +1675,7 @@ void otaCheck(bool install) {
   nv = v;
   otaNewVer = nv.c_str();
   otaPct = 0;
+  blNow(100);
   renderFrame(drawOta);
   WiFiClientSecure c;
   c.setCACert(GITHUB_ROOT_CA);
@@ -1413,6 +1700,7 @@ void otaCheck(bool install) {
     ESP.restart();
   }
   otaPct = -1;
+  blApply();
   otaStatus = "falhou: " + httpUpdate.getLastErrorString();
   Serial.printf("[ota] failed: %s\n", httpUpdate.getLastErrorString().c_str());
 }
@@ -1476,6 +1764,20 @@ void handleRoot() {
   h.replace("{{OTA_AUTO}}", otaAuto ? "checked" : "");
   h.replace("{{OTA_LATEST}}", otaLatest.length() ? htmlEscape(otaLatest.c_str()) : String("?"));
   h.replace("{{OTA_STATUS}}", htmlEscape(otaStatus.c_str()));
+  String bo, ro;
+  static const uint8_t BRIGHTS[] = {100, 75, 50, 25};
+  for (uint8_t b : BRIGHTS) bo += "<option value=" + String(b) + (brightPref == b ? " selected" : "") + ">" + String(b) + "%</option>";
+  static const uint8_t RESTS[] = {15, 30, 60, 0};
+  for (uint8_t r : RESTS)
+    ro += "<option value=" + String(r) + (restMin == r ? " selected" : "") + ">" +
+          (r ? "Depois de " + String(r) + " min sem atividade" : String("Nunca")) + "</option>";
+  h.replace("{{BRIGHT_OPTIONS}}", bo);
+  h.replace("{{REST_OPTIONS}}", ro);
+  String extra;
+  if (streakKnown) extra = "Streak: <b>" + String(streakNow()) + "</b> dias &middot; recorde: <b>" + String(stBest) + "</b> tarefas<br>";
+  if (cs.cv[0]) extra += "<small>Companion " + htmlEscape(cs.cv) + "</small><br>";
+  else if (cs.ever) extra += "<small>Companion antigo (sem atualiza&ccedil;&atilde;o autom&aacute;tica): reinstala-o uma vez abaixo.</small><br>";
+  h.replace("{{EXTRA}}", extra);
   server.send(200, "text/html; charset=utf-8", h);
 }
 
@@ -1534,6 +1836,16 @@ void handleStatus() {
   d["pet"] = PETS[petIdx].name;
   d["hat"] = activeHat();
   d["pinned"] = pinned;
+  d["attn"] = attnShown();
+  d["resting"] = resting;
+  d["bright"] = brightPref;
+  d["rest_min"] = restMin;
+  if (streakKnown) {
+    d["streak"] = streakNow();
+    d["best"] = stBest;
+  }
+  d["hearts"] = hearts();
+  d["companion"] = cs.cv;
   d["ota_repo"] = otaRepo;
   d["ota_status"] = otaStatus;
   d["ota_latest"] = otaLatest;
@@ -1596,6 +1908,19 @@ void setupServer() {
       otaCheckNow = true;
       otaStatus = "a verificar...";
     }
+    server.sendHeader("Location", "/");
+    server.send(303);
+  });
+  server.on("/display", HTTP_POST, [] {
+    int b = server.arg("bright").toInt();
+    if (b >= 10 && b <= 100) { brightPref = b; prefs.putUChar("bright", brightPref); }
+    if (server.hasArg("rest")) {
+      int r = server.arg("rest").toInt();
+      if (r >= 0 && r <= 240) { restMin = r; prefs.putUChar("restMin", restMin); }
+    }
+    activity();
+    setResting(false);
+    blApply();
     server.sendHeader("Location", "/");
     server.send(303);
   });
@@ -1689,6 +2014,7 @@ void setup() {
   tft.init();
   tft.setRotation(0);
   tft.fillScreen(C_BG);
+  blInit();
 
   spr.setColorDepth(16);
   while (!spr.createSprite(240, STRIP_H) && STRIP_H > 20) STRIP_H /= 2;
@@ -1710,6 +2036,12 @@ void setup() {
     strlcpy(otaRepo, prefs.getString("otarepo").c_str(), sizeof(otaRepo));
   otaAuto = prefs.getBool("otaauto", true);
   if (petIdx >= PET_COUNT) petIdx = 0;
+  brightPref = constrain(prefs.getUChar("bright", 100), 10, 100);
+  restMin = prefs.getUChar("restMin", 30);
+  stDay = prefs.getInt("stDay", 0);
+  stLen = prefs.getInt("stLen", 0);
+  stBest = prefs.getInt("best", 0);
+  streakKnown = stDay > 0;
 
   randomSeed(esp_random());
   initFlakes();
@@ -1759,6 +2091,8 @@ void setup() {
   screenSince = millis();
   evTap = evLong = 0;    // ignore presses made during boot / portal
   evReset = false;
+  activity();
+  blApply();
 }
 
 void loop() {
@@ -1776,12 +2110,16 @@ void loop() {
     }
   }
 
+  restPoll();
+  blPoll();
   autoRotate();
   otaPoll();
 
   static uint32_t lastFrame = 0;
-  bool anim = screen == SCR_MASCOT;
+  bool anim = screen == SCR_MASCOT && !resting;
   uint32_t fi = anim ? 50 : 120;
+  if (celebrating() || attnShown()) fi = 50;
+  if (resting) fi = 250;
   if (holdMs > 0) fi = 60;
   if (millis() - lastFrame >= fi) {
     lastFrame = millis();

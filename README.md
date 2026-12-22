@@ -77,7 +77,7 @@ Os ecrãs vão rodando sozinhos (12 s cada). Na tecla tátil, em cima:
 
 | Gesto | O que faz |
 |---|---|
-| **1 toque** | Passa para o ecrã seguinte e pausa a rotação durante 1 minuto |
+| **1 toque** | Passa para o ecrã seguinte e pausa a rotação durante 1 minuto. Em descanso, só acorda o ecrã. Com o aviso laranja, só o esconde |
 | **2 toques rápidos** | **Fixa o ecrã atual** e aparece um cadeado ao lado dos pontinhos. Fica fixo mesmo depois de desligar. Outros 2 toques voltam ao ciclo automático |
 | **~2 s** (no ecrã Mascote) | Troca de mascote |
 | **10 s** | Esquece o Wi-Fi e volta ao modo de configuração |
@@ -89,11 +89,31 @@ Os 5 pontinhos em baixo mostram em que ecrã estás.
 |---|---|---|
 | 1 | **Geral** | Hora, temperatura, estado rápido do agente e barra de uso |
 | 2 | **Weather & Relógio** | Hora em destaque, cidade, temperatura, condição, máx/mín, humidade e vento (Open-Meteo, grátis e sem conta) |
-| 3 | **Agentes** | Estado em tempo real (Working / Done / Idle / Offline), agentes por estado, progresso dos TODOs e tarefas concluídas hoje |
+| 3 | **Agentes** | Estado em tempo real (Working / Done / Idle / Atenção / Offline), agentes por estado, progresso dos TODOs, tarefas concluídas hoje, dias seguidos (🔥 streak) e recorde de tarefas num dia |
 | 4 | **Usage** | Percentagem de uso da janela de 5 h, tokens, tempo até ao reset e modelo atual |
-| 5 | **Mascote** | A tua mascote em grande: dorme em Idle, escreve no teclado em Working, celebra com confettis em Done |
+| 5 | **Mascote** | A tua mascote em grande: dorme em Idle, escreve no teclado em Working, celebra com confettis em Done. Em cima, 0 a 5 corações |
 
 Quando o Claude começa a trabalhar, o ClaudeDesk salta para o ecrã **Agentes**, a não ser que tenhas um ecrã fixo.
+
+### Aviso de atenção
+
+Quando o Claude fica à espera de ti (uma autorização, uma pergunta, ou uma ferramenta sem resposta há mais de 10 s), o ecrã ganha uma **borda laranja a pulsar**, a mascote mostra um balão **"!"** e o estado passa a **ATENCAO**. O ClaudeDesk salta para o ecrã Agentes, a não ser que tenhas um ecrã fixo.
+O aviso desaparece sozinho quando respondes. Um toque esconde-o até ao próximo pedido.
+É uma estimativa: um comando muito demorado (um build, por exemplo) também pode acender o aviso.
+
+### Modo descanso
+
+Ao fim de **30 minutos sem atividade** (Claude parado, computador sem uso e sem toques na tecla), o brilho baixa para ~10% e aparece o relógio com a mascote a dormir. Acorda com um toque (esse toque não muda de ecrã), quando o Claude volta a trabalhar ou pede atenção, ou quando usas o computador.
+Na página web, em **Ecrã**, escolhes o brilho normal e o tempo até ao descanso (15, 30 ou 60 min, ou nunca).
+
+### Streak, recorde e corações
+
+- **Streak 🔥:** dias seguidos a usar o Claude Code. Conta até ao fim do dia de hoje, por isso não se perde de manhã.
+- **Recorde:** o maior número de tarefas concluídas num só dia. Quando o bates, aparece "Novo recorde!".
+- **Corações (ecrã Mascote):** enchem com as tarefas de hoje (1 coração a cada 2 tarefas, mais 1 com streak de 2 dias ou mais) e perdem 1 a cada 2 horas sem o Claude trabalhar. Com 0 corações a mascote fica com saudades.
+- **Mini-celebração:** sempre que uma tarefa acaba, a mascote dá um salto e aparecem estrelinhas.
+
+O ClaudeDesk guarda o streak e o recorde, mesmo depois de desligar.
 
 ### Mascotes
 
@@ -153,10 +173,13 @@ O registo fica em `~/claudedesk/companion.log`. As instruções para desinstalar
 | `--host 192.168.1.50` | Se o ClaudeDesk não for encontrado sozinho (o IP aparece no arranque e em http://claudedesk.local) |
 | `--limit 2000000` | Define o limite de tokens da janela de 5 h. Por omissão usa a tua janela anterior com mais uso |
 | `--dry-run` | Só mostra os dados no ecrã do PC, sem enviar |
+| `--no-update` | Não se atualiza sozinho |
+
+O companion **atualiza-se sozinho**: de 6 em 6 horas compara a sua versão com a que a TV serve (vem com cada firmware novo). Se a da TV for mais recente, valida o ficheiro, guarda a versão anterior como `claudedesk_companion.py.bak`, troca o ficheiro e reinicia. No macOS, o LaunchAgent volta a lançá-lo. Quem tem um companion anterior à 2.4.0 tem de o reinstalar uma vez (o comando da página web).
 
 ## 4. Página web do ClaudeDesk
 
-Abre **http://claudedesk.local** (ou o IP do ClaudeDesk) para instalar o companion, ver o estado, escolher a mascote, mudar a cidade ou repor o Wi-Fi.
+Abre **http://claudedesk.local** (ou o IP do ClaudeDesk) para instalar o companion, ver o estado (com o streak e o recorde), escolher a mascote, mudar o brilho e o modo descanso, mudar a cidade ou repor o Wi-Fi.
 
 ## 5. Atualizações (OTA)
 

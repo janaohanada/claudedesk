@@ -16,6 +16,11 @@ Uso:
   python claudedesk_companion.py --host 192.168.1.50
   python claudedesk_companion.py --limit 2000000 # define o limite de tokens por janela de 5h
   python claudedesk_companion.py --dry-run       # so mostra os dados, nao envia
+  python claudedesk_companion.py --no-update     # nao se atualiza sozinho a partir da TV
+
+Atualiza-se sozinho: de 6 em 6 horas compara a sua versao com a que a TV serve em
+/companion.py (que vem com cada firmware novo). Se a da TV for mais recente, valida-a,
+guarda a atual como .bak, troca o ficheiro e reinicia.
 
 A forma mais facil de instalar: abre http://claudedesk.local no computador e segue
 as instrucoes para macOS, Windows ou Linux (arranca sozinho com o computador).
@@ -25,12 +30,16 @@ import argparse
 import glob
 import json
 import os
+import re
+import shutil
 import socket
+import subprocess
 import sys
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
+COMPANION_VERSION = "2.4.0"
 UDP_PORT = 4210
 LOCK_PORT = 4211             # localhost UDP port used as a "single instance" lock
 # Quando o script e descarregado da propria TV (http://claudedesk.local/companion.py),
@@ -40,6 +49,12 @@ BLOCK = timedelta(hours=5)
 HISTORY = timedelta(days=8)
 WORKING_STALE = 300          # s: a session "working" with no writes for this long counts as idle
 DONE_WINDOW = 15 * 60        # s: a finished session shows as "done" for this long, then "idle"
+# "atencao": o Claude pediu uma ferramenta e nao ha resposta (normalmente a espera de autorizacao)
+ASK_TOOLS = ("AskUserQuestion", "ExitPlanMode")   # perguntas ao utilizador: aviso imediato
+NO_ATTN_TOOLS = ("Task", "Agent")                 # subagentes: demoram, mas nao esperam por ti
+ATTN_AFTER = 10              # s sem resposta (e sem escrita no ficheiro) ate contar como "a espera"
+ATTN_MAX = 20 * 60           # s: depois disto desiste (sessao provavelmente abandonada)
+UPDATE_EVERY = 6 * 3600      # s entre verificacoes de versao nova do companion na TV
 
 
 # --------------------------------------------------------------------------- helpers
@@ -100,6 +115,7 @@ class Session:
         self.is_sub = os.sep + "subagents" + os.sep in path
         self.last_kind = None        # "prompt" | "tool_result" | "tool_use" | "text" | "interrupt"
         self.last_tool = ""
+        self.tool_ts = None          # when the last tool_use was written
         self.last_ts = None
         self.project = ""
         self.model = ""
@@ -155,6 +171,7 @@ class Session:
                         self.todos = todos
             if tools:
                 self.last_kind, self.last_tool = "tool_use", tools[-1].get("name", "")
+                self.tool_ts = ts
             elif any(isinstance(b, dict) and b.get("type") == "text" for b in content):
                 self.last_kind = "text"
         else:
@@ -187,6 +204,20 @@ class Session:
                 return "working"
             return "done" if age < DONE_WINDOW else "idle"
         return "idle"
+
+    def waiting(self, now):
+        """Seconds this session has been waiting on a tool with no answer (None = not waiting)."""
+        if self.last_kind != "tool_use" or not self.tool_ts or self.last_tool in NO_ATTN_TOOLS:
+            return None
+        try:
+            quiet = now.timestamp() - os.path.getmtime(self.path)
+        except OSError:
+            return None
+        pending = (now - self.tool_ts).total_seconds()
+        need = 1 if self.last_tool in ASK_TOOLS else ATTN_AFTER
+        if pending >= need and quiet >= need and pending < ATTN_MAX:
+            return int(pending)
+        return None
 
 
 class Tracker:
@@ -240,8 +271,10 @@ class Tracker:
         todo = None
         todo_ts = None
         model = ""
-        tasks = 0
         today = datetime.now().astimezone().date()
+        per_day = {}             # local date -> finished prompts (main sessions)
+        attn = None              # (seconds waiting, session)
+        prompts, running = set(), set()
         recent = now - timedelta(hours=24)
         for s in self.sessions.values():
             if not s.last_ts:
@@ -256,11 +289,26 @@ class Tracker:
                 latest_any = s
             if s.todos is not None and (todo_ts is None or s.last_ts > todo_ts) and not s.is_sub:
                 todo, todo_ts = s.todos, s.last_ts
-            # tasks done today = prompts today whose turn already finished
-            n_today = sum(1 for p in s.prompts if p.astimezone().date() == today)
-            if st == "working" and s.prompts and s.prompts[-1].astimezone().date() == today:
-                n_today -= 1
-            tasks += max(0, n_today)
+            # tasks = prompts whose turn already finished; resumed sessions copy the old
+            # transcript into a new file, so prompts are de-duplicated by timestamp
+            prompts.update(s.prompts)
+            if st == "working" and s.prompts:
+                running.add(s.prompts[-1])
+            w = s.waiting(now)
+            if w is not None and (attn is None or w < attn[0]):
+                attn = (w, s)
+        for p in prompts - running:
+            d = p.astimezone().date()
+            per_day[d] = per_day.get(d, 0) + 1
+        tasks = per_day.get(today, 0)
+        # streak: consecutive days with Claude Code use, ending today (or yesterday, still alive)
+        active_today = per_day.get(today, 0) > 0
+        day = today if active_today else today - timedelta(days=1)
+        streak = 0
+        while per_day.get(day, 0) > 0:
+            streak += 1
+            day -= timedelta(days=1)
+        best = max(per_day.values(), default=0)
         if latest_any:
             model = latest_any.model
 
@@ -274,6 +322,9 @@ class Tracker:
                 activity = f"A pensar - {latest_work.project}"
         elif latest_any and latest_any.state(now) == "done":
             activity = f"Feito: {latest_any.project}"
+        if attn:
+            project = attn[1].project or project
+            activity = f"Espera: {attn[1].last_tool} - {attn[1].project}"
 
         blocks = self.blocks()
         tokens = 0
@@ -312,7 +363,51 @@ class Tracker:
             "model": model,
             "project": project[:30],
             "activity": activity[:46],
+            "attn": 1 if attn else 0,
+            "attn_s": attn[0] if attn else 0,
+            "today": today.isoformat(),
+            "active_today": 1 if active_today else 0,
+            "streak": streak,
+            "best": best,
+            "input_idle": input_idle_seconds(),
+            "cv": COMPANION_VERSION,
         }
+
+
+# --------------------------------------------------------------------------- computer activity
+_idle_cache = [0.0, -1]
+
+
+def _input_idle_now():
+    if sys.platform == "darwin":
+        # HIDIdleTime (ns) from the IOKit HID system: no permissions needed
+        out = subprocess.run(["ioreg", "-c", "IOHIDSystem", "-d", "4"], capture_output=True,
+                             text=True, timeout=5).stdout
+        m = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', out)
+        return int(m.group(1)) // 1_000_000_000 if m else -1
+    if os.name == "nt":
+        import ctypes
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+        li = LASTINPUTINFO()
+        li.cbSize = ctypes.sizeof(li)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li)):
+            return -1
+        return max(0, (ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) // 1000
+    return -1
+
+
+def input_idle_seconds():
+    """Seconds since the last keyboard/mouse input on this computer (-1 = unknown)."""
+    now = time.time()
+    if now - _idle_cache[0] >= 10:   # ioreg is cheap, but no need to run it every 2 s
+        try:
+            _idle_cache[1] = _input_idle_now()
+        except Exception:
+            _idle_cache[1] = -1
+        _idle_cache[0] = now
+    return _idle_cache[1]
 
 
 # --------------------------------------------------------------------------- network
@@ -377,6 +472,62 @@ def send_udp(host, payload):
     return True
 
 
+# --------------------------------------------------------------------------- self update
+def ver_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+
+def update_disabled_reason(script):
+    d = os.path.dirname(script)
+    if os.path.exists(os.path.join(d, ".git")) or os.path.exists(os.path.join(d, "..", ".git")):
+        return "copia de desenvolvimento (repositorio git)"
+    if not os.access(script, os.W_OK) or not os.access(d, os.W_OK):
+        return "sem permissao para escrever"
+    return None
+
+
+def fetch_update(host, script):
+    """Download /companion.py from the TV; install it if newer and valid. Returns the new version or None."""
+    with urllib.request.urlopen(f"http://{host}/companion.py", timeout=8) as r:
+        data = r.read()
+    text = data.decode("utf-8")
+    m = re.search(r'^COMPANION_VERSION = "([0-9.]+)"', text, re.M)
+    if not m or ver_tuple(m.group(1)) <= ver_tuple(COMPANION_VERSION):
+        return None
+    # validation: complete Python file that compiles and really is the ClaudeDesk companion
+    compile(text, script, "exec")
+    if "ClaudeDesk companion" not in text or "def main(" not in text or 'if __name__ == "__main__":' not in text:
+        raise ValueError("ficheiro da TV nao parece o companion")
+    new = script + ".new"
+    with open(new, "wb") as f:
+        f.write(data)
+    shutil.copy2(script, script + ".bak")
+    os.replace(new, script)
+    return m.group(1)
+
+
+def supervised():
+    """True when a service manager restarts us after a non-zero exit (macOS LaunchAgent, systemd)."""
+    if sys.platform == "darwin":
+        return "claudedesk" in os.environ.get("XPC_SERVICE_NAME", "") or os.getppid() == 1
+    return bool(os.environ.get("INVOCATION_ID"))   # systemd --user (Restart=on-failure)
+
+
+def restart(lock):
+    print("A reiniciar com a versao nova...", flush=True)
+    if lock:
+        lock.close()
+    if supervised():
+        sys.exit(75)               # LaunchAgent / systemd start us again (non-zero exit)
+    flags = 0
+    if os.name == "nt":
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:], close_fds=True,
+                     creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=(os.name != "nt"))
+    sys.exit(0)
+
+
 # --------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description="Envia o estado do Claude Code para o ClaudeDesk")
@@ -389,6 +540,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="nao envia, so mostra os dados")
     ap.add_argument("--once", action="store_true", help="enviar uma vez e sair")
     ap.add_argument("--log", help="escrever as mensagens neste ficheiro (usado no arranque automatico)")
+    ap.add_argument("--no-update", action="store_true", help="nao se atualizar sozinho a partir da TV")
     args = ap.parse_args()
 
     if args.log:
@@ -402,11 +554,15 @@ def main():
     lock = None
     if not args.dry_run and not args.once:
         lock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            lock.bind(("127.0.0.1", LOCK_PORT))
-        except OSError:
-            print("O companion do ClaudeDesk ja esta a correr neste computador.")
-            return 0
+        for attempt in range(8):     # a few tries: after an update the old process may still be exiting
+            try:
+                lock.bind(("127.0.0.1", LOCK_PORT))
+                break
+            except OSError:
+                if attempt == 7:
+                    print("O companion do ClaudeDesk ja esta a correr neste computador.")
+                    return 0
+                time.sleep(2)
 
     dirs = claude_dirs()
     if not dirs:
@@ -437,18 +593,37 @@ def main():
 
     sender = send_udp if args.udp else send_http
     last_sent, last_time, fails = None, 0.0, 0
+    last_cmp = None
+    script = os.path.abspath(sys.argv[0])
+    no_update = args.no_update or args.dry_run or args.once or update_disabled_reason(script)
+    if no_update and not (args.dry_run or args.once):
+        print(f"Atualizacao automatica desligada ({no_update if isinstance(no_update, str) else '--no-update'}).", flush=True)
+    next_update = time.time() + 30
+    print(f"Companion {COMPANION_VERSION}", flush=True)
     while True:
+        if not no_update and host and time.time() >= next_update:
+            next_update = time.time() + UPDATE_EVERY
+            try:
+                nv = fetch_update(host, script)
+                if nv:
+                    print(f"Companion atualizado {COMPANION_VERSION} -> {nv} (copia anterior em {script}.bak)", flush=True)
+                    restart(lock)
+            except (OSError, ValueError, SyntaxError, UnicodeDecodeError) as e:
+                print(f"Nao consegui atualizar o companion: {e}", flush=True)
+                next_update = time.time() + 3600
         tracker.scan()
         snap = tracker.snapshot(args.limit)
         line = (f"W{snap['working']} D{snap['done']} I{snap['idle']} | "
                 f"{snap['tokens']:,} tok ({snap['pct']}%) reset {snap['reset_min']}m | "
-                f"tarefas {snap['tasks']} | {snap['activity']}")
+                f"tarefas {snap['tasks']} streak {snap['streak']} | "
+                f"{'ATENCAO ' if snap['attn'] else ''}{snap['activity']}")
         if args.dry_run:
             print(json.dumps(snap, indent=2) if args.once else line)
-        elif snap != last_sent or time.time() - last_time > 10:
+        elif {k: v for k, v in snap.items() if k not in ("input_idle", "attn_s")} != last_cmp or time.time() - last_time > 10:
             try:
                 sender(host, snap)
                 last_sent, last_time, fails = snap, time.time(), 0
+                last_cmp = {k: v for k, v in snap.items() if k not in ("input_idle", "attn_s")}
                 print(time.strftime("%H:%M:%S"), line, flush=True)
             except OSError as e:
                 fails += 1

@@ -42,6 +42,9 @@ Se es o Claude Code e te pediram "Configura o ClaudeDesk seguindo esta pagina":
      (~/Library/LaunchAgents/local.claudedesk.companion.plist), atalho na pasta
      Startup no Windows, servico systemd do utilizador no Linux;
    - arrancam o companion de imediato (registo em ~/claudedesk/companion.log).
+   O companion atualiza-se sozinho a partir da TV (de 6 em 6 horas; guarda a
+   versao anterior como claudedesk_companion.py.bak). Nao e preciso reinstalar
+   quando o firmware muda, exceto se o companion for anterior a 2.4.0.
 
 2. Confirma que ficou a funcionar (espera ~10 s):
      curl -s http://__CLAUDEDESK_IP__/api/status
