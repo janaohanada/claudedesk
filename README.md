@@ -1,6 +1,64 @@
-# ClaudeDesk 🎄 — mini manual
+# ClaudeDesk 🎄
 
-Um pequeno ecrã de secretária que mostra o que o teu Claude Code anda a fazer, mais a hora e a meteorologia.
+Um pequeno ecrã de secretária que mostra o que o teu Claude Code anda a fazer: agentes a trabalhar, uso da janela de 5 h e tarefas. Também mostra a hora e a meteorologia, e tem uma mascote em pixel art.
+
+- 5 ecrãs: Geral, Weather & Relógio, Agentes, Usage e Mascote
+- 6 mascotes (Cão, Gato, Pinguim, Raposa, Peixe, Pássaro) e chapéus que mudam com as épocas do ano
+- Configuração do Wi-Fi pelo telemóvel (portal `ClaudeDesk`) e companion para macOS, Windows e Linux instalado a partir da própria TV
+- Atualizações pela Internet (OTA) a partir das releases deste repositório
+
+## Hardware
+
+| | |
+|---|---|
+| **Placa** | **Freenove ESP32 Mini TV** (código **FNK0112**). Repositório oficial: [Freenove/Freenove_ESP32_Mini_TV](https://github.com/Freenove/Freenove_ESP32_Mini_TV) |
+| Microcontrolador | ESP32-WROOM-32E (Wi-Fi 2.4 GHz, 4 MB de flash) |
+| Ecrã | IPS 1.54" 240x240, controlador ST7789 (SPI: MOSI 13, SCLK 14, CS 15, DC 2, sem pino de reset) |
+| Retroiluminação | GPIO19, **ativa a LOW** (com HIGH o ecrã fica preto) |
+| Alimentação do ecrã | GPIO21, ativa a LOW |
+| Tecla | Tecla tátil capacitiva em cima, no GPIO32 (é o único comando: não há botões físicos para o utilizador) |
+| Ligação ao PC | USB com conversor CH340 (driver na pasta `CH340` do repositório da Freenove, se o sistema não o reconhecer) |
+
+Não é preciso mais nada: só a placa e um cabo USB com dados.
+
+## Instalar o firmware (primeira vez, por USB)
+
+Depois da primeira instalação, as versões seguintes chegam sozinhas por Wi-Fi (OTA).
+
+### Opção A: PlatformIO (recomendado)
+
+1. Instala o [PlatformIO](https://platformio.org/install), como extensão do VS Code ou na linha de comandos (`pip install platformio`).
+2. Clona este repositório e liga a placa ao USB:
+
+   ```
+   git clone https://github.com/janaohanada/claudedesk.git
+   cd claudedesk
+   pio run -t upload
+   ```
+
+   A porta série é detetada sozinha. Se tiveres várias, junta `--upload-port COM4` (Windows) ou `--upload-port /dev/cu.usbserial-XXXX` (macOS).
+3. Para ver o registo: `pio device monitor`.
+4. Teste mínimo do ecrã (vermelho, verde, azul): `pio run -e screentest -t upload`.
+
+### Opção B: sem instalar nada (browser)
+
+1. Descarrega `claudedesk-full.bin` da [última release](https://github.com/janaohanada/claudedesk/releases/latest).
+2. No Chrome ou no Edge, abre o [ESP Tool da Espressif](https://espressif.github.io/esptool-js/), carrega em **Connect** e escolhe a porta da placa.
+3. Grava o `claudedesk-full.bin` no endereço **0x0** e carrega em **Program**. No fim, desliga e volta a ligar o USB.
+
+Ou na linha de comandos: `esptool.py --chip esp32 write_flash 0x0 claudedesk-full.bin`.
+
+> A imagem completa apaga o Wi-Fi e as preferências guardadas. As atualizações OTA não apagam nada.
+
+### Publicar uma versão nova (OTA)
+
+Muda `FW_VERSION` em `src/main.cpp` e corre `python tools/release.py --repo janaohanada/claudedesk`.
+O script compila e publica a release com `firmware.bin` e `version.txt` (para o OTA) e com `claudedesk-full.bin` (para a primeira instalação).
+É preciso o [GitHub CLI](https://cli.github.com/).
+
+---
+
+# Manual de utilização
 
 ## 1. Primeira ligação (2 minutos)
 
@@ -97,7 +155,7 @@ O ClaudeDesk pode atualizar-se sozinho pela Internet a partir das *releases* de 
 Verifica 2 vezes por dia. Na página web, em **Atualizações**, podes ver a versão, escolher o repositório, desligar as atualizações automáticas ou carregar em **Procurar e instalar agora**.
 Durante a atualização o ecrã mostra uma barra de progresso. **Não desligues o ClaudeDesk enquanto isso.**
 
-*Para quem publica:* muda `FW_VERSION` em `src/main.cpp` e corre `python tools/release.py`.
+*Para quem publica:* ver [Publicar uma versão nova](#publicar-uma-versão-nova-ota).
 O script compila e cria a release `v<versão>` com `firmware.bin` e `version.txt` (precisa do GitHub CLI, `gh`).
 O repositório tem de ser público e a release tem de ficar marcada como *latest*.
 

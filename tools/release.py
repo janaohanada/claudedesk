@@ -6,7 +6,8 @@ Publica uma nova versao do firmware do ClaudeDesk no GitHub (OTA).
   2. python tools/release.py [--repo utilizador/repositorio] [--notes "o que mudou"]
 
 O script compila (pio run -e minitv), cria version.txt e publica a release v<versao>
-com firmware.bin + version.txt usando o GitHub CLI (gh). Os ClaudeDesk com esse
+com firmware.bin + version.txt (OTA) e claudedesk-full.bin (primeira instalacao)
+usando o GitHub CLI (gh). Os ClaudeDesk com esse
 repositorio configurado instalam-na sozinhos (verificam 2x por dia) ou no botao
 "Procurar e instalar agora" da pagina web.
 """
@@ -43,7 +44,19 @@ def main():
     with open(vt, "w") as f:
         f.write(ver + "\n")
 
-    cmd = ["gh", "release", "create", "v" + ver, fw, vt, "--title", "ClaudeDesk " + ver,
+    # full image (bootloader + partitions + firmware) for a first install at address 0x0
+    pkgs = os.path.expanduser(os.path.join("~", ".platformio", "packages"))
+    full = os.path.join(build, "claudedesk-full.bin")
+    py = os.path.join(os.path.dirname(pio), "python.exe" if os.name == "nt" else "python")
+    subprocess.run([py if os.path.exists(py) else sys.executable,
+                    os.path.join(pkgs, "tool-esptoolpy", "esptool.py"), "--chip", "esp32", "merge_bin",
+                    "-o", full, "--flash_mode", "dio", "--flash_freq", "40m", "--flash_size", "4MB",
+                    "0x1000", os.path.join(build, "bootloader.bin"),
+                    "0x8000", os.path.join(build, "partitions.bin"),
+                    "0xe000", os.path.join(pkgs, "framework-arduinoespressif32", "tools", "partitions", "boot_app0.bin"),
+                    "0x10000", fw], check=True)
+
+    cmd = ["gh", "release", "create", "v" + ver, fw, vt, full, "--title", "ClaudeDesk " + ver,
            "--notes", args.notes or ("Firmware ClaudeDesk " + ver)]
     if args.repo:
         cmd += ["-R", args.repo]

@@ -44,7 +44,7 @@ static const char *DEVICE_NAME = "ClaudeDesk";
 static const char *AP_NAME = "ClaudeDesk";
 static const char *HOSTNAME = "claudedesk";
 static const uint16_t UDP_PORT = 4210;
-static const char *FW_VERSION = "2.2.1";
+static const char *FW_VERSION = "2.2.2";
 
 // ---------------------------------------------------------------- colours
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
