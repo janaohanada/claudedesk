@@ -73,7 +73,16 @@ O script compila e publica a release com `firmware.bin` e `version.txt` (para o 
 
 ## 2. Os 5 ecrãs
 
-Os ecrãs vão rodando sozinhos (12 s cada). Um **toque curto** na tecla tátil passa para o seguinte e pausa a rotação durante 1 minuto.
+Os ecrãs vão rodando sozinhos (12 s cada). Na tecla tátil, em cima:
+
+| Gesto | O que faz |
+|---|---|
+| **1 toque** | Passa para o ecrã seguinte e pausa a rotação durante 1 minuto |
+| **2 toques rápidos** | **Fixa o ecrã atual** e aparece um cadeado ao lado dos pontinhos. Fica fixo mesmo depois de desligar. Outros 2 toques voltam ao ciclo automático |
+| **~2 s** (no ecrã Mascote) | Troca de mascote |
+| **10 s** | Esquece o Wi-Fi e volta ao modo de configuração |
+
+Com o ecrã fixo, 1 toque continua a mudar de ecrã, e o ecrã novo passa a ser o fixo.
 Os 5 pontinhos em baixo mostram em que ecrã estás.
 
 | # | Ecrã | O que mostra |
@@ -84,7 +93,7 @@ Os 5 pontinhos em baixo mostram em que ecrã estás.
 | 4 | **Usage** | Percentagem de uso da janela de 5 h, tokens, tempo até ao reset e modelo atual |
 | 5 | **Mascote** | A tua mascote em grande: dorme em Idle, escreve no teclado em Working, celebra com confettis em Done |
 
-Quando o Claude começa a trabalhar, o ClaudeDesk salta para o ecrã **Agentes**.
+Quando o Claude começa a trabalhar, o ClaudeDesk salta para o ecrã **Agentes**, a não ser que tenhas um ecrã fixo.
 
 ### Mascotes
 

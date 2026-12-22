@@ -16,7 +16,7 @@
 // Seasonal hats change automatically with the date (or are fixed on the web page).
 // OTA: checks github.com/<repo>/releases/latest for version.txt + firmware.bin (tools/release.py).
 //
-// Touch key (GPIO32): tap = next screen, hold 2 s on the Mascote screen = next pet,
+// Touch key (GPIO32): tap = next screen, double tap = pin this screen / back to the cycle, hold 2 s on the Mascote screen = next pet,
 // hold 10 s = forget Wi-Fi and reopen portal.
 
 #include <Arduino.h>
@@ -44,7 +44,7 @@ static const char *DEVICE_NAME = "ClaudeDesk";
 static const char *AP_NAME = "ClaudeDesk";
 static const char *HOSTNAME = "claudedesk";
 static const uint16_t UDP_PORT = 4210;
-static const char *FW_VERSION = "2.2.2";
+static const char *FW_VERSION = "2.3.0";
 
 // ---------------------------------------------------------------- colours
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -113,6 +113,11 @@ uint32_t screenSince = 0;
 uint32_t manualUntil = 0;
 uint32_t frame = 0;
 const uint32_t ROTATE_MS = 12000;
+bool pinned = false;            // double tap: stay on this screen (no auto rotation, no auto jumps)
+uint32_t pendingTapAt = 0;      // first tap of a possible double tap
+const uint32_t DOUBLE_TAP_MS = 450;
+uint32_t toastUntil = 0;        // short message at the bottom of the screen
+const char *toastMsg = "";
 
 // boot splash
 bool splashXmas = false;
@@ -599,6 +604,11 @@ void header(const char *title, const char *right, uint16_t rightCol) {
 }
 void drawDots() {
   const int y = 233, gap = 14, x0 = 120 - gap * (SCR_COUNT - 1) / 2;
+  if (pinned) {   // little padlock left of the dots
+    int lx = x0 - 18;
+    dCircle(lx, y - 3, 3, C_ORANGE);
+    fRRect(lx - 4, y - 2, 9, 7, 1, C_ORANGE);
+  }
   for (int i = 0; i < SCR_COUNT; i++) {
     if (i == screen) fCircle(x0 + i * gap, y, 3, C_ORANGE);
     else fCircle(x0 + i * gap, y, 2, C_LINE);
@@ -986,6 +996,12 @@ void drawReady() {
 }
 
 void drawHoldOverlay() {
+  if (millis() < toastUntil) {
+    fRRect(30, 186, 180, 36, 8, C_PANEL);
+    dRRect(30, 186, 180, 36, 8, C_ORANGE);
+    txt(toastMsg, 120, 191, C_CREAM, TC_DATUM, 2);
+    txt(pinned ? "2 toques = voltar ao ciclo" : "2 toques = fixar ecra", 120, 208, C_DIM, TC_DATUM, 1);
+  }
   if (screen == SCR_MASCOT && holdMs >= 1000 && holdMs < 3000) {
     fRRect(30, 96, 180, 40, 8, C_PANEL);
     dRRect(30, 96, 180, 40, 8, C_ORANGE);
@@ -1084,13 +1100,35 @@ void inputTask(void *) {
 void setScreen(int s) {
   if (s != screen) { screen = s; screenSince = millis(); }
 }
+void savePin() {
+  prefs.putBool("pinned", pinned);
+  prefs.putUChar("pinScr", (uint8_t)screen);
+}
+void togglePin() {
+  pinned = !pinned;
+  toastMsg = pinned ? "Ecra fixo" : "Ciclo automatico";
+  toastUntil = millis() + 2200;
+  screenSince = millis();
+  manualUntil = 0;
+  savePin();
+  Serial.printf("[screen] %s\n", pinned ? "pinned" : "cycling");
+}
 void nextScreen() {
   setScreen((screen + 1) % SCR_COUNT);
+  if (pinned) savePin();   // pinned: the tap just moves the pin to the next screen
   manualUntil = millis() + 60000;  // pause auto rotation for a minute after a tap
 }
 
 void touchPoll() {   // handle the events produced by inputTask
-  while (evTap) { evTap--; nextScreen(); }
+  // single tap = next screen (after a short wait to see if a second tap follows),
+  // double tap = pin / unpin the current screen
+  while (evTap) {
+    evTap--;
+    uint32_t now = millis();
+    if (pendingTapAt && now - pendingTapAt < DOUBLE_TAP_MS) { pendingTapAt = 0; togglePin(); }
+    else pendingTapAt = now ? now : 1;
+  }
+  if (pendingTapAt && millis() - pendingTapAt >= DOUBLE_TAP_MS) { pendingTapAt = 0; nextScreen(); }
   while (evLong) {
     evLong--;
     if (screen == SCR_MASCOT) setPet((petIdx + 1) % PET_COUNT);
@@ -1108,7 +1146,7 @@ void touchPoll() {   // handle the events produced by inputTask
 }
 
 void autoRotate() {
-  if (millis() < manualUntil) return;
+  if (pinned || millis() < manualUntil) return;
   if (millis() - screenSince > ROTATE_MS) setScreen((screen + 1) % SCR_COUNT);
 }
 
@@ -1133,7 +1171,7 @@ void applyClaudeJson(JsonDocument &d) {
   cs.lastUpdate = millis();
   cs.ever = true;
   // when Claude starts working, jump to the agents screen (unless the user just tapped)
-  if (cs.working > 0 && (prevWorking == 0 || !wasOnline) && millis() >= manualUntil) setScreen(SCR_AGENTS);
+  if (cs.working > 0 && (prevWorking == 0 || !wasOnline) && millis() >= manualUntil && !pinned) setScreen(SCR_AGENTS);
 }
 
 void udpPoll() {
@@ -1482,6 +1520,7 @@ void handleStatus() {
   d["screen"] = screen + 1;
   d["pet"] = PETS[petIdx].name;
   d["hat"] = activeHat();
+  d["pinned"] = pinned;
   d["ota_repo"] = otaRepo;
   d["ota_status"] = otaStatus;
   d["ota_latest"] = otaLatest;
@@ -1702,7 +1741,8 @@ void setup() {
     }
   }
 
-  screen = SCR_GENERAL;
+  pinned = prefs.getBool("pinned", false);
+  screen = pinned ? min((int)prefs.getUChar("pinScr", 0), SCR_COUNT - 1) : SCR_GENERAL;
   screenSince = millis();
   evTap = evLong = 0;    // ignore presses made during boot / portal
   evReset = false;
