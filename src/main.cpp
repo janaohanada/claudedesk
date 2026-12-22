@@ -44,7 +44,7 @@ static const char *DEVICE_NAME = "ClaudeDesk";
 static const char *AP_NAME = "ClaudeDesk";
 static const char *HOSTNAME = "claudedesk";
 static const uint16_t UDP_PORT = 4210;
-static const char *FW_VERSION = "2.3.0";
+static const char *FW_VERSION = "2.3.1";
 
 // ---------------------------------------------------------------- colours
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -115,7 +115,7 @@ uint32_t frame = 0;
 const uint32_t ROTATE_MS = 12000;
 bool pinned = false;            // double tap: stay on this screen (no auto rotation, no auto jumps)
 uint32_t pendingTapAt = 0;      // first tap of a possible double tap
-const uint32_t DOUBLE_TAP_MS = 450;
+const uint32_t DOUBLE_TAP_MS = 400;   // max gap between the 1st release and the 2nd press
 uint32_t toastUntil = 0;        // short message at the bottom of the screen
 const char *toastMsg = "";
 
@@ -1033,9 +1033,15 @@ void drawCurrent() {
 
 // ---------------------------------------------------------------- touch
 void touchInit() {
-  touchSetCycles(0xf000, 0x1000);
+  // Arduino-ESP32 2.0.17 bug: the first touchRead() initialises the pad with measure/sleep
+  // swapped, so touchSetCycles(0xf000, 0x1000) before it (as in the Freenove sketch) really
+  // means "measure 0x1000, sleep 0xf000" = one new reading every ~410 ms. Initialise first,
+  // then set the same measure time (same readings, ~101 untouched) with a short sleep (~7 ms).
+  touchRead(TOUCH_PIN);
+  touchSetCycles(0x1000, 0x400);
+  delay(60);
   long sum = 0;
-  for (int i = 0; i < 16; i++) { sum += touchRead(TOUCH_PIN); delay(5); }
+  for (int i = 0; i < 16; i++) { sum += touchRead(TOUCH_PIN); delay(8); }
   touchBase = sum / 16;
   pinMode(BOOT_KEY_PIN, INPUT_PULLUP);
   Serial.printf("[touch] base=%d\n", touchBase);
@@ -1045,30 +1051,39 @@ void touchInit() {
 // never triggers here).
 float touchBaseF = 0;
 int touchThreshold() { return max(6, touchBase * 8 / 100); }
+int touchLast = 0;
 bool touchDownRaw() {
+  static bool lastDown = false;
   int v = touchRead(TOUCH_PIN);
+  touchLast = v;
+  // a real finger reads ~77-90 (base ~101); readings below half the base are glitches of the
+  // touch FSM (seen: 2, 41): ignore them and keep the previous state
+  if (touchBase > 20 && v < touchBase / 2) return lastDown || digitalRead(BOOT_KEY_PIN) == LOW;
   if (touchBaseF == 0) touchBaseF = touchBase;
   int drop = touchBase - v;
   bool down = drop > touchThreshold();
   if (v > touchBaseF) touchBaseF += (v - touchBaseF) * 0.125f;                 // follow upwards fast
   else if (drop <= 2) touchBaseF += (v - touchBaseF) * 0.01f;                  // slow drift
   touchBase = (int)lroundf(touchBaseF);
+  lastDown = down;
   return down || digitalRead(BOOT_KEY_PIN) == LOW;
 }
 
 void inputTask(void *) {
   int stable = 0;
   bool was = false;
-  uint32_t start = 0, lastLog = 0;
+  uint32_t start = 0, lastLog = 0, iters = 0;
   int vmin = 9999;
   for (;;) {
     bool raw = touchDownRaw();
+    // 3 samples (~25 ms) to press, 3 to release
     stable = raw ? min(stable + 1, 3) : max(stable - 1, 0);
-    bool down = was ? stable > 0 : stable >= 2;   // ~30 ms to press, ~45 ms to release
+    bool down = was ? stable > 0 : stable >= 3;
     uint32_t now = millis();
+    iters++;
     if (down && !was) {
       start = now;
-      Serial.printf("[touch] down (base=%d boot=%d)\n", touchBase, digitalRead(BOOT_KEY_PIN) == LOW);
+      Serial.printf("[touch] down (base=%d)\n", touchBase);
     }
     if (down) {
       holdMs = max<uint32_t>(1, now - start);
@@ -1081,19 +1096,16 @@ void inputTask(void *) {
       holdMs = 0;
     }
     was = down;
-    // diagnostics: report weak touches that did not reach the threshold
-    vmin = min(vmin, (int)touchRead(TOUCH_PIN));
-    static int bootLow = 0;
-    if (digitalRead(BOOT_KEY_PIN) == LOW) bootLow++;
-    // diagnostics: report readings that dipped but did not reach the threshold
-    if (now - lastLog > 1000) {
+    vmin = min(vmin, touchLast);
+    if (now - lastLog > 1000) {   // diagnostics: weak touches + sampling period
       if (touchBase - vmin > 3 && !down)
-        Serial.printf("[touch] weak? min=%d base=%d thr=%d boot_low=%d down=%d\n", vmin, touchBase, touchThreshold(), bootLow, down);
+        Serial.printf("[touch] weak? min=%d base=%d thr=%d (%u ms/amostra)\n", vmin, touchBase, touchThreshold(),
+                      (unsigned)((now - lastLog) / max<uint32_t>(1, iters)));
       vmin = 9999;
-      bootLow = 0;
+      iters = 0;
       lastLog = now;
     }
-    vTaskDelay(pdMS_TO_TICKS(15));
+    vTaskDelay(pdMS_TO_TICKS(8));
   }
 }
 
@@ -1125,10 +1137,11 @@ void touchPoll() {   // handle the events produced by inputTask
   while (evTap) {
     evTap--;
     uint32_t now = millis();
-    if (pendingTapAt && now - pendingTapAt < DOUBLE_TAP_MS) { pendingTapAt = 0; togglePin(); }
+    if (pendingTapAt) { pendingTapAt = 0; togglePin(); }   // 2nd tap began inside the window
     else pendingTapAt = now ? now : 1;
   }
-  if (pendingTapAt && millis() - pendingTapAt >= DOUBLE_TAP_MS) { pendingTapAt = 0; nextScreen(); }
+  // fire the single tap only if no second press started in the window (holdMs > 0 = finger down)
+  if (pendingTapAt && holdMs == 0 && millis() - pendingTapAt >= DOUBLE_TAP_MS) { pendingTapAt = 0; nextScreen(); }
   while (evLong) {
     evLong--;
     if (screen == SCR_MASCOT) setPet((petIdx + 1) % PET_COUNT);
